@@ -9,7 +9,7 @@ from launch.substitutions import LaunchConfiguration
 def generate_launch_description():
     # Package directories
     sirius_navigation_dir = get_package_share_directory('sirius_navigation')
-    nav2_bringup_dir = get_package_share_directory('nav2_bringup')
+    nav2_bringup_dir = get_package_share_directory('sirius_navigation')
     
     # Paths to default files
     default_map = os.path.expanduser('~/sirius_jazzy_ws/maps_waypoints/maps/0422map.yaml')
@@ -45,7 +45,7 @@ def generate_launch_description():
     # 1. Nav2 Bringup
     nav2_bringup = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(nav2_bringup_dir, 'launch', 'bringup_launch.py')
+            os.path.join(nav2_bringup_dir, 'launch', 'nav2_mux.launch.py')
         ),
         launch_arguments={
             'use_sim_time': use_sim_time_config,

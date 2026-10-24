@@ -24,7 +24,7 @@ twist_mux:
         timeout: 0.5
         priority: 100
       navigation:
-        topic: "cmd_vel_smoothed"  # velocity_smootherの出力を受ける（deadband適用済み）
+        topic: "cmd_vel_nav_safe"  # collision_monitorを通過したNav2指令だけを受ける
         timeout: 0.5
         priority: 10
       idle:

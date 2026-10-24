@@ -212,6 +212,8 @@ NAVIGATION_MODE_CONFIGS = {
             # NoValidControl を返し、BTが待機・再試行する(安全側)。
             "WaitPath.use_rotate_to_heading": True,
             "WaitPath.rotate_to_heading_angular_vel": 0.60,
+            "WaitPath.max_angular_accel": 1.00,
+            "WaitPath.cancel_deceleration": 0.60,
             "WaitPath.rotate_to_heading_min_angle": 0.785,
         },
         "/velocity_smoother": {
@@ -263,6 +265,8 @@ NAVIGATION_MODE_CONFIGS = {
             # 背後パスでもその場旋回できるようwait_normalと同じく有効化する。
             "WaitPath.use_rotate_to_heading": True,
             "WaitPath.rotate_to_heading_angular_vel": 0.60,
+            "WaitPath.max_angular_accel": 1.00,
+            "WaitPath.cancel_deceleration": 0.60,
             "WaitPath.rotate_to_heading_min_angle": 0.785,
         },
         "/velocity_smoother": {
@@ -519,3 +523,60 @@ def navigation_mode_confirmation(mode):
         f"[happy]Nav2走行モードを{info['label']}、"
         f"最高速度{info['speed']:.1f}メートル毎秒に変更したのだ！"
     )
+
+
+# UI and spoken presentation for the browser/CLI mode switch. Speeds stay in
+# NAVIGATION_MODE_INFO; this table only adds human-facing wording and keeps the
+# mode definitions in one place.
+NAVIGATION_MODE_PRESENTATION = {
+    "normal": {
+        "label": "通常",
+        "description": "標準の走行モード。通常の屋内移動向け。",
+    },
+    "normal_active": {
+        "label": "通常・探索強化",
+        "description": "通常より少し速く、探索と加速を強めたモード。",
+    },
+    "safe": {
+        "label": "ゆっくり安全",
+        "description": "速度と加減速を抑えた安全寄りのモード。",
+    },
+    "slow": {
+        "label": "超低速安全",
+        "description": "周囲確認を優先する超低速モード。",
+    },
+    "wait_normal": {
+        "label": "待機優先",
+        "description": "障害物の前で停止・待機し、再試行するモード。",
+    },
+    "strict_normal": {
+        "label": "パス追従優先・通常",
+        "description": "パスへの追従を強めつつ、通常速度で走行するモード。",
+    },
+    "strict_safe": {
+        "label": "パス追従優先・ゆっくり",
+        "description": "パス追従を優先し、ゆっくり安全に走行するモード。",
+    },
+    "strict_slow": {
+        "label": "パス追従優先・超低速",
+        "description": "パス追従を優先し、超低速で走行するモード。",
+    },
+    "wait_active": {
+        "label": "待機優先・高速",
+        "description": "待機優先の挙動を保ちながら、待機優先より速く走るモード。",
+    },
+    "fast": {
+        "label": "高速",
+        "description": "高速走行向け。減速を緩和して回生過電圧を抑える設定。",
+    },
+}
+
+
+def navigation_mode_speech(mode):
+    """Plain speech text for a confirmed mode (no Face control tags)."""
+    canonical = normalize_navigation_mode(mode)
+    if canonical is None:
+        raise ValueError(f"unknown navigation mode: {mode!r}")
+    info = NAVIGATION_MODE_INFO[canonical]
+    label = NAVIGATION_MODE_PRESENTATION[canonical]["label"]
+    return f"{label}モード、秒速{info['speed']:.1f}メートルに変更しました"

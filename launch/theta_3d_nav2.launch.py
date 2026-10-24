@@ -98,8 +98,9 @@ def generate_launch_description():
 
     navigation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(nav2_bringup, 'launch', 'navigation_launch.py')),
+            os.path.join(pkg, 'launch', 'nav2_mux.launch.py')),
         launch_arguments={
+            'navigation_only': 'true',
             'use_sim_time': use_sim_time,
             'autostart': 'true',
             'use_composition': 'False',

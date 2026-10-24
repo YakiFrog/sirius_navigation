@@ -39,10 +39,10 @@ def generate_launch_description():
     slam = LaunchConfiguration('slam')
 
     # 2. Nav2 Bringup
-    nav2_bringup_dir = get_package_share_directory('nav2_bringup')
+    nav2_bringup_dir = get_package_share_directory('sirius_navigation')
     nav2_bringup = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(nav2_bringup_dir, 'launch', 'bringup_launch.py')
+            os.path.join(nav2_bringup_dir, 'launch', 'nav2_mux.launch.py')
         ),
         launch_arguments={
             'use_sim_time': 'true',

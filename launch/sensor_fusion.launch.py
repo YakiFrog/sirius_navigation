@@ -78,10 +78,24 @@ def generate_launch_description():
     # sirius_navigationパッケージのパス
     sirius_nav_share = get_package_share_directory('sirius_navigation')
     
+    # A partially upgraded system can pair robot_localization with an ABI-
+    # incompatible diagnostic_updater. An optional, coherently rebuilt upstream
+    # package is staged here; its libraries apply only to this EKF process.
+    compat_prefix = os.path.expanduser(
+        '~/.local/share/sirius/ros_compat/robot_localization/opt/ros/jazzy')
+    compat_executable = os.path.join(compat_prefix, 'lib/robot_localization/ekf_node')
+    ekf_executable = 'ekf_node'
+    ekf_environment = {}
+    if os.path.isfile(compat_executable):
+        ekf_executable = compat_executable
+        ekf_environment['LD_LIBRARY_PATH'] = os.path.join(compat_prefix, 'lib') + (
+            ':' + os.environ['LD_LIBRARY_PATH'] if os.environ.get('LD_LIBRARY_PATH') else '')
+
     # EKFノード（詳細ログとQoS互換性の設定）
     ekf_node = Node(
         package='robot_localization',
-        executable='ekf_node',
+        executable=ekf_executable,
+        additional_env=ekf_environment,
         name='ekf_node',
         output='screen',
         parameters=[

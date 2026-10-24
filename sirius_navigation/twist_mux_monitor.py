@@ -24,8 +24,7 @@ class TwistMuxMonitor(Node):
         self.create_subscription(Twist, 'cmd_vel_web', self.web_callback, 10)
         self.create_subscription(Twist, 'cmd_vel_teleop', self.teleop_callback, 10)
         self.create_subscription(Twist, 'cmd_vel_direct', self.direct_callback, 10)
-        self.create_subscription(Twist, 'cmd_vel_nav', self.nav_callback, 10)
-        self.create_subscription(Twist, 'cmd_vel_smoothed', self.nav_callback, 10)
+        self.create_subscription(Twist, 'cmd_vel_nav_safe', self.nav_callback, 10)
         self.create_subscription(Bool, '/stop', self.stop_callback, 10)
         
         # Idle出力用のパブリッシャー
