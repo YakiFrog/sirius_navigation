@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 EKF Pose Initializer
-RViz2の/initialposeをEKFのset_poseサービスに転送する
-AMCLとEKFの初期位置を同期させる
+明示的な /ekf/initialpose (odomフレーム) のみをset_poseへ転送する。
+地図上の /initialpose はAMCL専用。転送するとOdomが飛び、AMCLを破壊する。
 """
 
 import rclpy
@@ -15,10 +15,12 @@ class EKFPoseInitializer(Node):
     def __init__(self):
         super().__init__('ekf_pose_initializer')
         
-        # /initialposeトピックを購読（RViz2の2D Pose Estimate）
+        self.declare_parameter('input_topic', '/ekf/initialpose')
+        self.declare_parameter('odom_frame', 'sirius3/odom')
+        # Local odometry resets must be explicit and separate from map localization.
         self.subscription = self.create_subscription(
             PoseWithCovarianceStamped,
-            '/initialpose',
+            self.get_parameter('input_topic').value,
             self.initialpose_callback,
             10
         )
@@ -45,10 +47,13 @@ class EKFPoseInitializer(Node):
                 self.get_logger().info(f'待機中... ({retry_count}/{max_retries})')
         else:
             self.get_logger().info('✅ EKF Pose Initializer 起動完了')
-            self.get_logger().info('   RViz2で "2D Pose Estimate" を設定できます')
+            self.get_logger().info('   明示的なOdomリセット専用。地図のInitialPoseはEKFへ転送しません')
     
     def initialpose_callback(self, msg: PoseWithCovarianceStamped):
-        """RViz2からの/initialposeを受信してEKFに転送"""
+        """Only accept an explicit reset expressed in the local odom frame."""
+        if msg.header.frame_id != self.get_parameter('odom_frame').value:
+            self.get_logger().error('EKF reset rejected: use the odom frame; map InitialPose belongs to AMCL')
+            return
         self.get_logger().info(f'📍 Initial Pose受信: x={msg.pose.pose.position.x:.2f}, '
                                f'y={msg.pose.pose.position.y:.2f}')
         

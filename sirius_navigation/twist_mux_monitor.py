@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import rclpy
+import time
 from rclpy.node import Node
+from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import Twist
 from std_msgs.msg import Bool
 
@@ -15,6 +17,12 @@ class TwistMuxMonitor(Node):
         self.last_nav_time = 0.0
         self.is_stopped = False
         self.last_stop_time = 0.0
+        self.nav_motion_seen = None
+        self.output_seen = None
+        self.lock_seen = None
+        self.mux_locked = False
+        self.blocked_since = None
+        self.blocked_error = False
         
         # 現在の勝者
         self.current_winner = "IDLE"
@@ -26,6 +34,9 @@ class TwistMuxMonitor(Node):
         self.create_subscription(Twist, 'cmd_vel_direct', self.direct_callback, 10)
         self.create_subscription(Twist, 'cmd_vel_nav_safe', self.nav_callback, 10)
         self.create_subscription(Bool, '/stop', self.stop_callback, 10)
+        # Read-only monitoring; never clear locks or change velocity routing.
+        self.create_subscription(DiagnosticArray, '/diagnostics', self.mux_diagnostics_callback, 10)
+        self.create_subscription(Twist, '/cmd_vel', self.output_callback, 10)
         
         # Idle出力用のパブリッシャー
         self.idle_pub = self.create_publisher(Twist, 'cmd_vel_idle', 10)
@@ -46,6 +57,44 @@ class TwistMuxMonitor(Node):
 
     def nav_callback(self, msg):
         self.last_nav_time = self.get_clock().now().nanoseconds / 1e9
+        if abs(msg.linear.x) > 0.001 or abs(msg.angular.z) > 0.001:
+            self.nav_motion_seen = time.monotonic()
+        else:
+            self.nav_motion_seen = None
+
+    def output_callback(self, msg):
+        self.output_seen = time.monotonic()
+
+    def mux_diagnostics_callback(self, msg):
+        for status in msg.status:
+            if status.name != 'twist_mux: Twist mux status':
+                continue
+            for value in status.values:
+                if value.key == 'lock locks.stop':
+                    self.mux_locked = value.value.strip().startswith('locked ')
+                    self.lock_seen = time.monotonic()
+
+    def check_output_health(self):
+        now = time.monotonic()
+        blocked = (self.mux_locked and self.lock_seen is not None
+                   and now - self.lock_seen < 3.0
+                   and self.nav_motion_seen is not None
+                   and now - self.nav_motion_seen < 0.5
+                   and (self.output_seen is None or now - self.output_seen > 0.5))
+        if blocked:
+            if self.blocked_since is None:
+                self.blocked_since = now
+            if now - self.blocked_since >= 2.0 and not self.blocked_error:
+                self.get_logger().error(
+                    '[TwistMux] Nav2速度指令あり・/cmd_vel出力なし: '
+                    'muxの /stop ロックが残っています。ドライバ側の解除状態も確認してください。'
+                    '監視のみで、自動解除は行いません。')
+                self.blocked_error = True
+        else:
+            self.blocked_since = None
+            if self.blocked_error:
+                self.get_logger().info('[TwistMux] 停止ロックによる出力遮断の検出条件が解消しました。')
+                self.blocked_error = False
 
     def stop_callback(self, msg):
         self.is_stopped = msg.data
@@ -53,6 +102,7 @@ class TwistMuxMonitor(Node):
             self.last_stop_time = self.get_clock().now().nanoseconds / 1e9
 
     def check_status(self):
+        self.check_output_health()
         now = self.get_clock().now().nanoseconds / 1e9
         timeout = 0.5  # yamlのtimeout設定に合わせる
         

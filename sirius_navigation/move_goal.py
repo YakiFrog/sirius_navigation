@@ -16,7 +16,9 @@ import math
 import time
 import argparse
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
+from .waypoint_initial_pose import WaypointInitialPose, parse_initial_pose
+from .waypoint_speech import WaypointSpeechBridge, normalize_speech, SPEECH_TOPIC
 from math import sin, cos, pi
 import os
 from pathlib import Path
@@ -34,14 +36,23 @@ class Waypoint:
     change_map: str = ""  # 地図変更用のフィールド（地図名を指定）
     threshold: float = -1.0  # 個別の到達判定距離。マイナスの場合はデフォルト値を使用
     person_area: bool = False  # 人物探索エリア。到着後は明示的な再開指示まで停止
+    initial_pose: Optional[dict] = None  # 到達後にAMCLだけを再初期化（x/y/yaw）
+    speech: str = ''  # 到達時の発話文（毎周1回）
     
 class Nav2GoalClient(Node):
     def __init__(self, count = 1, loop = False, default_threshold = 2.0):
         super().__init__('nav2_goal_client')
+        # Allow overriding the waypoint file via env var SIRIUS_WAYPOINTS for flexibility
+        file_path = os.environ.get(
+            'SIRIUS_WAYPOINTS', "~/sirius_jazzy_ws/maps_waypoints/waypoints/waypoints.yaml"
+        )
+        self.waypoints = self.load_waypoints(file_path)
+        self.loop = loop
+        self.log_initial_pose_settings(file_path)
         
         self._action_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
         
-        self.stop_publisher = self.create_publisher(Bool, '/stop', 10)
+        # Waypoint navigation never owns the independent motor E-stop.
         self.stop_state_sub = self.create_subscription(
             Bool, '/stop', self.stop_state_callback, 10
         )
@@ -55,6 +66,9 @@ class Nav2GoalClient(Node):
         )
         self.nav_control_sub = self.create_subscription(String, '/nav_control', self.nav_control_callback, 10)
         self.odom_publisher = self.create_publisher(Odometry, 'target_odom', 10)
+        self.speech_publisher = self.create_publisher(String, SPEECH_TOPIC, 10)
+        self._speech_bridge = WaypointSpeechBridge(self)
+        self._spoken_arrival = None
         # bt_navigatorが選択中のBT(モード切替がdefault_nav_to_pose_bt_xmlを設定する)。
         # default_nav_to_pose_bt_xmlはゴール毎には再読込されないため、ゴールの
         # behavior_treeフィールドで明示指定する。
@@ -63,9 +77,6 @@ class Nav2GoalClient(Node):
             self.get_logger().info(
                 f"Navigation BT: {os.path.basename(self._behavior_tree)}"
             )
-        self.initial_pose_publisher = self.create_publisher(
-            PoseWithCovarianceStamped, '/initialpose', 10
-        )
         
         while not self._action_client.wait_for_server(timeout_sec = 1.0):
             self.get_logger().info("Waiting for action server...")
@@ -73,11 +84,6 @@ class Nav2GoalClient(Node):
         self.tfBuffer = Buffer()
         self.listener = TransformListener(self.tfBuffer, self)
         
-        # Allow overriding the waypoint file via env var SIRIUS_WAYPOINTS for flexibility
-        file_path = os.environ.get(
-            'SIRIUS_WAYPOINTS', "~/sirius_jazzy_ws/maps_waypoints/waypoints/waypoints.yaml"
-        )
-        self.waypoints = self.load_waypoints(file_path)
         self.count = count - 1
         self.loop = loop
         self.default_threshold = default_threshold
@@ -93,6 +99,8 @@ class Nav2GoalClient(Node):
         self._person_area_stop_active = False
         self._person_area_hold_goal_index = None
         self.publish_person_area_arrived(False, force=True)
+        self._initial_pose_reset = WaypointInitialPose(self, self.tfBuffer)
+        self._initial_pose_kind = None
         self.timer = self.create_timer(0.1, self.get_position)  # 10Hz (0.1秒周期) に変更して応答性を向上
         
     def load_waypoints(self, file_path: str) -> List[Waypoint]:
@@ -115,6 +123,9 @@ class Nav2GoalClient(Node):
  
         with open(path, 'r') as f:
             data = yaml.safe_load(f)
+        for wp in data['waypoints']:
+            if wp.get('initial_pose') is not None and wp.get('change_map'):
+                raise ValueError(f"WP {wp['number']}: initial_pose and change_map must be separate waypoints")
         return [Waypoint(
             number = wp['number'],
             x = wp['x'],
@@ -125,6 +136,8 @@ class Nav2GoalClient(Node):
             person_area = wp.get('person_area', False),  # 人物探索エリアかどうか
             wait_time = float(wp.get('wait_time', 0.0)),  # 待機時間（秒）
             change_map = wp.get('change_map', ""),  # キーが存在しない場合は空文字を返す
+            initial_pose = parse_initial_pose(wp.get('initial_pose')),
+            speech = normalize_speech(wp.get('speech', '')),
             threshold = float(wp.get('threshold', -1.0))  # キーが存在しない場合は-1.0を返す
         ) for wp in data['waypoints']]
         
@@ -166,7 +179,8 @@ class Nav2GoalClient(Node):
         return self._behavior_tree
 
     def send_goal(self):
-        if self._paused_by_user or self._cancelled_by_user:
+        if (self._paused_by_user or self._cancelled_by_user or self._person_area_stop_active or
+                (getattr(self, '_initial_pose_reset', None) is not None and self._initial_pose_reset.active)):
             self.get_logger().info("Goal dispatch suppressed because navigation is paused/cancelled.")
             return
 
@@ -174,6 +188,7 @@ class Nav2GoalClient(Node):
             if self.loop:
                 self.get_logger().info("Loop mode active: returning to the first waypoint.")
                 self.count = 0
+                self._spoken_arrival = None
             else:
                 self.get_logger().info(f"All {len(self.waypoints)} waypoints completed. Exiting node...")
                 if hasattr(self, 'timer') and self.timer:
@@ -260,6 +275,14 @@ class Nav2GoalClient(Node):
 
         name = f"[WP:{wp.number}] " if wp else "[WP:?] "
         if goal_handle.accepted:
+            reset = getattr(self, '_initial_pose_reset', None)
+            if reset is not None and reset.active:
+                reset.cancel_late_goal(goal_handle)
+                return
+            if ((goal_index is not None and goal_index != self.count) or
+                    self._paused_by_user or self._cancelled_by_user or self._person_area_stop_active):
+                goal_handle.cancel_goal_async()
+                return
             self.get_logger().info(name + "Goal accepted by action server.")
             self.current_goal_handle = goal_handle
             self.distance = float('inf')  # reset distance for new goal
@@ -272,9 +295,11 @@ class Nav2GoalClient(Node):
         goal_index: int = None,
         pause_navigation: bool = True,
     ):
-        stop_msg = Bool()
-        stop_msg.data = should_stop
-        self.stop_publisher.publish(stop_msg)
+        # Retain this helper for navigation callers, but never publish /stop.
+        # A normal pause cancels Nav2 motion without latching the motor E-stop.
+        if should_stop and self.current_goal_handle is not None:
+            self.current_goal_handle.cancel_goal_async()
+            self.current_goal_handle = None
         if pause_navigation:
             self._paused_by_user = should_stop
             if not should_stop:
@@ -284,7 +309,7 @@ class Nav2GoalClient(Node):
             wp = self.waypoints[goal_index]
         prefix = f"[WP:{wp.number}] " if wp else "[WP:?] "
         if should_stop:
-            mode = "PAUSE sent" if pause_navigation else "STOP sent; Nav2 remains active"
+            mode = "Navigation paused" if pause_navigation else "Navigation held for person search"
             self.get_logger().info(prefix + mode)
         else:
             self.get_logger().info(prefix + "RESUME sent")
@@ -301,6 +326,7 @@ class Nav2GoalClient(Node):
         self.get_logger().info(
             "/stop=false received: person search finished; Nav2 motion released."
         )
+        self.send_goal()
 
     def publish_person_area_arrived(
         self, arrived: bool, goal_index: int = None, force: bool = False
@@ -325,6 +351,7 @@ class Nav2GoalClient(Node):
     def get_arrival_threshold(self, waypoint: Waypoint) -> float:
         """Return the arrival threshold for a waypoint's meaning."""
         if (waypoint.stop or waypoint.person_area or waypoint.wait_time > 0 or
+                getattr(waypoint, 'initial_pose', None) is not None or
                 waypoint.change_map):
             return 0.5
         if waypoint.threshold > 0.0:
@@ -332,7 +359,7 @@ class Nav2GoalClient(Node):
         return self.default_threshold
 
     def hold_at_person_area(self, goal_index: int):
-        """Stop the robot while keeping the next Nav2 goal active."""
+        """Hold navigation until person search completes, without motor E-stop."""
         self._person_area_stop_active = True
         self._person_area_hold_goal_index = goal_index
         self.publish_stop_command(
@@ -342,10 +369,9 @@ class Nav2GoalClient(Node):
         self.count += 1
         self.loop_count = 0
         if self.count < len(self.waypoints):
-            self.send_goal()
             self.get_logger().info(
-                "Person search area reached. The next Nav2 goal remains active; "
-                "publish /stop=false after person detection to release motion."
+                "Person search area reached. Navigation is held; "
+                "resume navigation after person detection."
             )
         else:
             self.get_logger().info(
@@ -355,6 +381,11 @@ class Nav2GoalClient(Node):
     def nav_control_callback(self, msg: String):
         """LLM側やUI側からの明示制御を受ける"""
         cmd = msg.data.strip().lower()
+        if cmd in ('pause','stop','hold','cancel','abort','clear','cancel_silent','abort_silent','clear_silent','pause_silent','hold_silent','stop_silent'):
+            reset = getattr(self, '_initial_pose_reset', None)
+            if reset is not None:
+                reset.abort()
+                self._initial_pose_kind = None
         if cmd in ["pause", "stop", "hold"]:
             self.get_logger().info(f"nav_control received: {cmd}")
             self._paused_by_user = True
@@ -402,6 +433,12 @@ class Nav2GoalClient(Node):
 
     def resume_current_goal(self):
         """停止中の経路を再開する"""
+        reset = getattr(self, '_initial_pose_reset', None)
+        if reset is not None and reset.active:
+            if reset.phase == 'failed':
+                self.get_logger().info('Retrying pending InitialPose; navigation remains held')
+                reset.start(reset.target, required_map_after=reset.required_map_after)
+            return
         if self._cancelled_by_user:
             self.get_logger().warning("Resume ignored because current goal was cancelled.")
             return
@@ -413,43 +450,29 @@ class Nav2GoalClient(Node):
         self.publish_stop_command(False, self.count)
         self.send_goal()
     
-    def publish_initial_pose(self, x: float, y: float, yaw: float, prefix: str = ""):
-        """
-        指定座標にイニシャルポーズを発行する
-        
-        Args:
-            x: x座標 [m]
-            y: y座標 [m]
-            yaw: ヨー角 [rad]
-            prefix: ログ用のプレフィックス
-        """
-        initial_pose_msg = PoseWithCovarianceStamped()
-        initial_pose_msg.header.stamp = self.get_clock().now().to_msg()
-        initial_pose_msg.header.frame_id = "map"
-        
-        initial_pose_msg.pose.pose.position.x = x
-        initial_pose_msg.pose.pose.position.y = y
-        initial_pose_msg.pose.pose.position.z = 0.0
-        
-        # 四元数の計算
-        quat = self.euler_to_quaternion(yaw)
-        initial_pose_msg.pose.pose.orientation.x = quat[0]
-        initial_pose_msg.pose.pose.orientation.y = quat[1]
-        initial_pose_msg.pose.pose.orientation.z = quat[2]
-        initial_pose_msg.pose.pose.orientation.w = quat[3]
-        
-        # 共分散を設定（初期位置の不確かさ）
-        # 対角成分: [x, y, z, roll, pitch, yaw] の分散
-        # 指定位置から大きく飛ばないよう小さめに設定（σ≈5cm, yaw≈0.3°）
-        initial_pose_msg.pose.covariance[0] = 0.0025   # x の分散 (0.05m)^2
-        initial_pose_msg.pose.covariance[7] = 0.0025   # y の分散 (0.05m)^2
-        initial_pose_msg.pose.covariance[35] = 0.00003  # yaw の分散 (~0.0055rad ≈ 0.3度)^2
-        
-        self.initial_pose_publisher.publish(initial_pose_msg)
+    def log_initial_pose_settings(self, filename):
+        configured=[w for w in self.waypoints if w.initial_pose is not None]
         self.get_logger().info(
-            prefix + f"Initial pose published: pos=({x:.2f}, {y:.2f}) yaw={yaw:.2f}rad"
-        )
-    
+            f'InitialPose設定読込: {filename} / 周回={self.loop} / {len(configured)}点 '
+            '(AMCLのみ再初期化・Odom維持・電子停止不使用)')
+        for w in configured:
+            p=w.initial_pose
+            heading = ('現在の向きを維持（送信直前に取得）' if p.get('yaw_mode') == 'current'
+                       else f"yaw={p['yaw']:.5f}rad ({math.degrees(p['yaw']):.1f}deg)")
+            self.get_logger().info(
+                f"[WP:{w.number}] 到達後InitialPose: x={p['x']:.3f}, y={p['y']:.3f}, "
+                f"{heading}")
+
+    def _start_initial_pose(self, target, kind='waypoint', required_map_after=0.):
+        self._initial_pose_kind=kind
+        self._initial_pose_reset.start(target, self.current_goal_handle, required_map_after)
+        self.current_goal_handle=None
+        self.get_logger().info(f'[WP:{self.waypoints[self.count].number}] InitialPose sequence started: {target}')
+
+    def publish_initial_pose(self, x, y, yaw, prefix='', required_map_after=0.):
+        """Legacy map-switch entry point; use AMCL service instead of /initialpose."""
+        self._start_initial_pose({'x':x,'y':y,'yaw':yaw}, 'map_change', required_map_after)
+
     def change_map_command(self, map_name: str, goal_index: int = None) -> bool:
         """
         地図を切り替えるコマンドを実行し、対応するウェイポイントファイルも読み込む
@@ -471,6 +494,7 @@ class Nav2GoalClient(Node):
         script_path = os.path.expanduser("~/sirius_jazzy_ws/bash/startup_bash/change_map_simple.sh")
         
         try:
+            map_request_start = time.monotonic()
             result = subprocess.run(
                 ['bash', script_path, map_name],
                 capture_output=True,
@@ -489,6 +513,7 @@ class Nav2GoalClient(Node):
                     self.count = 0  # ウェイポイントのインデックスをリセット
                     self.loop_count = 0
                     self.distance = float('inf')
+                    self.log_initial_pose_settings(waypoints_path)
                     self.get_logger().info(
                         prefix + f"Loaded new waypoints from {map_name}.yaml ({len(new_waypoints)} waypoints)"
                     )
@@ -496,13 +521,11 @@ class Nav2GoalClient(Node):
                     # 最初のウェイポイントの座標でイニシャルポーズを発行
                     if len(new_waypoints) > 0:
                         first_wp = new_waypoints[0]
-                        # 少し待ってから発行（地図サーバーの準備完了を待つ）
-                        time.sleep(1.0)
                         self.publish_initial_pose(
                             first_wp.x, 
                             first_wp.y, 
                             first_wp.angle_radians,
-                            prefix + "[InitialPose] "
+                            prefix + "[InitialPose] ", required_map_after=map_request_start
                         )
                     
                     return True
@@ -524,8 +547,71 @@ class Nav2GoalClient(Node):
             self.get_logger().error(prefix + f"Error changing map: {str(e)}")
             return False
             
+    def publish_arrival_speech(self, waypoint):
+        text = getattr(waypoint, 'speech', '')
+        # This token is cleared only after a different waypoint is observed.
+        # Holds, retries and repeated 10Hz arrival checks cannot replay speech.
+        token = (id(self.waypoints), self.count)
+        if not text or getattr(self, '_spoken_arrival', None) == token:
+            return
+        self._spoken_arrival = token
+        self.speech_publisher.publish(String(data=text))
+        self.get_logger().info(f'[WP:{waypoint.number}] {SPEECH_TOPIC}: {text}')
+
+    def _finish_waypoint_arrival(self, current_wp):
+        # 人物探索エリアでは到着通知と停止を行い、明示的な再開指示を待つ
+        if current_wp.person_area:
+            self.hold_at_person_area(self.count)
+            return
+
+        # wait_time属性の処理（優先）
+        if hasattr(current_wp, 'wait_time') and current_wp.wait_time > 0:
+            self.get_logger().info(f"Starting wait for {current_wp.wait_time} seconds.")
+            # Cancel Nav2 motion for the wait without latching or
+            # releasing the independent motor emergency stop.
+            if self.current_goal_handle is not None:
+                self.current_goal_handle.cancel_goal_async()
+                self.current_goal_handle = None
+            self._waiting_until = self.get_clock().now() + \
+                                rclpy.duration.Duration(seconds=current_wp.wait_time)
+            return # ここで終了し、次の get_position で待機チェックに入る
+
+        # stop属性の処理
+        if hasattr(current_wp, 'stop') and current_wp.stop is not None:
+            if current_wp.stop:  # stopがTrueの場合
+                self.publish_stop_command(True, self.count)  # 停止コマンドを送信
+            # Normal arrivals must not release an independent E-stop.
+            # A redundant /stop=false can itself latch a stop when
+            # drive voltage is below the manual recovery threshold.
+
+        # change_map属性の処理（地図切り替え + ウェイポイント切り替え）
+        map_changed = False
+        if hasattr(current_wp, 'change_map') and current_wp.change_map:
+            map_changed = self.change_map_command(current_wp.change_map, self.count)
+
+        # 地図が切り替わった場合は count は change_map_command 内でリセット済み
+        # 切り替わらなかった場合のみ count を増やす
+        if not map_changed:
+            self.count += 1
+            self._spoken_arrival = None
+
+        # Send the next goal (if any) and log it from send_goal
+        self.send_goal()
+
+
+
     def get_position(self):
         try:
+            reset = getattr(self, '_initial_pose_reset', None)
+            if reset is not None and reset.active:
+                if reset.tick() == 'done':
+                    kind=self._initial_pose_kind
+                    self._initial_pose_kind=None
+                    if kind=='waypoint':
+                        self._finish_waypoint_arrival(self.waypoints[self.count])
+                    else:
+                        self.send_goal()
+                return
             # 待機中かどうかのチェック
             if self._waiting_until is not None:
                 current_time = self.get_clock().now()
@@ -536,8 +622,9 @@ class Nav2GoalClient(Node):
                 else:
                     self.get_logger().info("Wait time finished. Resuming.")
                     self._waiting_until = None
-                    self.publish_stop_command(False, self.count) # 再開
+                    # Timed waypoint waits do not own the electronic E-stop.
                     self.count += 1
+                    self._spoken_arrival = None
                     self.send_goal()
                     return
 
@@ -554,6 +641,8 @@ class Nav2GoalClient(Node):
             # waypointsとpositions_listの長さをチェック
             if self.count < len(self.waypoints):
                 current_wp = self.waypoints[self.count]
+                if getattr(self, '_spoken_arrival', None) != (id(self.waypoints), self.count):
+                    self._spoken_arrival = None
                 x_goal = current_wp.x
                 y_goal = current_wp.y
                 x_distance = x_goal - self.position[0]
@@ -575,7 +664,7 @@ class Nav2GoalClient(Node):
 
                 if self._person_area_stop_active:
                     self.get_logger().info(
-                        f"{current_wp_info} Nav2 goal active; waiting for /stop=false.",
+                        f"{current_wp_info} navigation held for person search; waiting for resume.",
                         throttle_duration_sec=2.0
                     )
                     if self.loop_count % 100 == 0:
@@ -592,39 +681,12 @@ class Nav2GoalClient(Node):
                         f"{current_wp_info} reached (thr={threshold_distance:.2f}m) dist={self.distance:.2f}m"
                     )
 
-                    # 人物探索エリアでは到着通知と停止を行い、明示的な再開指示を待つ
-                    if current_wp.person_area:
-                        self.hold_at_person_area(self.count)
+                    self.publish_arrival_speech(current_wp)
+                    if current_wp.initial_pose is not None:
+                        self._start_initial_pose(current_wp.initial_pose)
                         return
-                    
-                    # wait_time属性の処理（優先）
-                    if hasattr(current_wp, 'wait_time') and current_wp.wait_time > 0:
-                        self.get_logger().info(f"Starting wait for {current_wp.wait_time} seconds.")
-                        self.publish_stop_command(True, self.count)
-                        self._waiting_until = self.get_clock().now() + \
-                                            rclpy.duration.Duration(seconds=current_wp.wait_time)
-                        return # ここで終了し、次の get_position で待機チェックに入る
-                    
-                    # stop属性の処理
-                    if hasattr(current_wp, 'stop') and current_wp.stop is not None:
-                        if current_wp.stop:  # stopがTrueの場合
-                            self.publish_stop_command(True, self.count)  # 停止コマンドを送信
-                        else:
-                            self.publish_stop_command(False, self.count)  # 再開コマンドを送信
-                    
-                    # change_map属性の処理（地図切り替え + ウェイポイント切り替え）
-                    map_changed = False
-                    if hasattr(current_wp, 'change_map') and current_wp.change_map:
-                        map_changed = self.change_map_command(current_wp.change_map, self.count)
-                    
-                    # 地図が切り替わった場合は count は change_map_command 内でリセット済み
-                    # 切り替わらなかった場合のみ count を増やす
-                    if not map_changed:
-                        self.count += 1
-                    
-                    # Send the next goal (if any) and log it from send_goal
-                    self.send_goal()
-                
+                    self._finish_waypoint_arrival(current_wp)
+
                 # 定期的にゴールを再送信 (10Hzのため100ループ=10秒毎)
                 elif self.loop_count % 100 == 0:
                     if self._paused_by_user or self._cancelled_by_user:
@@ -687,6 +749,7 @@ def main(args = None):
     except (KeyboardInterrupt, SystemExit):
         pass
     finally:
+        node._speech_bridge.close()
         if rclpy.ok():
             node.destroy_node()
             rclpy.shutdown()

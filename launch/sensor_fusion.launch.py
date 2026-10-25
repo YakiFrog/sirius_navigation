@@ -2,7 +2,7 @@
 """
 IMUとオドメトリのセンサフュージョン起動ファイル
 robot_localizationパッケージを使用してEKF(拡張カルマンフィルタ)で融合
-RViz2の/initialposeをEKFに転送するノードも起動
+明示的なOdomリセット補助はオプション（既定OFF）。地図のInitialPoseはAMCL専用。
 
 オプション:
 - start_hwt905: HWT905 IMUを自動起動（デフォルト: false）
@@ -60,6 +60,9 @@ def generate_launch_description():
         description='Use simulated time (true) or system time (false)'
     )
     use_sim_time = LaunchConfiguration('use_sim_time')
+    start_ekf_pose_initializer_arg = DeclareLaunchArgument(
+        'start_ekf_pose_initializer', default_value='false',
+        description='Enable explicit /ekf/initialpose local-odom reset helper (not map InitialPose)')
     hwt905_port = LaunchConfiguration('hwt905_port')
     hwt905_baud = LaunchConfiguration('hwt905_baud')
     
@@ -140,9 +143,10 @@ def generate_launch_description():
     # EKF Pose Initializer
     # ========================================
     
-    # EKF Pose Initializer（RViz2の/initialposeをEKFに転送）
+    # EKF Pose Initializer（明示的な /ekf/initialpose 専用、既定OFF）
     # EKFの起動を待つために2秒遅延
     ekf_pose_initializer = TimerAction(
+        condition=IfCondition(LaunchConfiguration('start_ekf_pose_initializer')),
         period=2.0,  # 2秒待機
         actions=[
             Node(
@@ -164,6 +168,7 @@ def generate_launch_description():
         # Launch引数
         start_hwt905_arg,
         use_sim_time_arg,
+        start_ekf_pose_initializer_arg,
         hwt905_port_arg,
         hwt905_baud_arg,
         
