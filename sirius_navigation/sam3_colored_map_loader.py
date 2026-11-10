@@ -52,6 +52,25 @@ def labels_to_cost_grids(grid, labels):
     return cost_grid, soft_cost_grid, lethal_classes, soft_classes
 
 
+DEFAULT_SOFT_INFLATION_RADIUS = 0.45
+DEFAULT_SOFT_INFLATION_COST = 45
+
+
+def semantic_cost_grids(grid, labels, resolution,
+                        radius=DEFAULT_SOFT_INFLATION_RADIUS, cost=DEFAULT_SOFT_INFLATION_COST):
+    result = labels_to_cost_grids(grid, labels)
+    soft = result[1]
+    cells = int(round(radius / resolution))
+    if cells > 0 and cost > 0:
+        mask = ((soft > 0) & (soft < 100)).astype(np.uint8)
+        if np.any(mask):
+            size = cells * 2 + 1
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+            expanded = cv2.dilate(mask, kernel, iterations=1).astype(bool)
+            soft[expanded] = np.maximum(soft[expanded], min(int(cost), 100))
+    return result
+
+
 class SAM3ColoredMapLoader(Node):
     def __init__(self):
         super().__init__('sam3_colored_map_loader')
@@ -69,8 +88,8 @@ class SAM3ColoredMapLoader(Node):
         # コストは .colored.json の labels[].global_cost / local_cost を使用する。
         # 単位は OccupancyGrid 値 (0-100)。global_cost=100 は LETHAL（壁相当）。
         # soft_semantic_inflation_* はローカルソフトコストの空間インフレ設定。
-        self.declare_parameter('soft_semantic_inflation_radius', 0.45)
-        self.declare_parameter('soft_semantic_inflation_cost', 45)
+        self.declare_parameter('soft_semantic_inflation_radius', DEFAULT_SOFT_INFLATION_RADIUS)
+        self.declare_parameter('soft_semantic_inflation_cost', DEFAULT_SOFT_INFLATION_COST)
         
         self.map_path = self.get_parameter('map_path').get_parameter_value().string_value
         self.publish_rate = self.get_parameter('publish_rate').get_parameter_value().double_value
@@ -226,24 +245,14 @@ class SAM3ColoredMapLoader(Node):
         h, w = grid.shape
         # .colored.json の global_cost / local_cost からコストグリッドを生成
         # （旧形式 default_cost のみは後方互換でフォールバック）
-        cost_grid, soft_cost_grid, lethal_classes, soft_classes = labels_to_cost_grids(
-            grid, meta.get('labels', {})
+        cost_grid, soft_cost_grid, lethal_classes, soft_classes = semantic_cost_grids(
+            grid, meta.get('labels', {}), res,
+            self.soft_semantic_inflation_radius, self.soft_semantic_inflation_cost,
         )
 
         # 壁は通常のLiDAR/SLAM由来の /map に任せ、semantic gridでは扱わない。
         # RTAB-Mapの床ノイズが通常PGMで黒になった場合でも、semantic側で壁コスト化しない。
 
-        soft_inflation_cells = int(round(self.soft_semantic_inflation_radius / res))
-        if soft_inflation_cells > 0 and self.soft_semantic_inflation_cost > 0:
-            soft_obstacle_mask = ((soft_cost_grid > 0) & (soft_cost_grid < 100)).astype(np.uint8)
-            if np.any(soft_obstacle_mask):
-                kernel_size = soft_inflation_cells * 2 + 1
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-                inflated_mask = cv2.dilate(soft_obstacle_mask, kernel, iterations=1).astype(bool)
-                inflated_cost = max(0, min(int(self.soft_semantic_inflation_cost), 100))
-                soft_cost_grid[inflated_mask] = np.maximum(soft_cost_grid[inflated_mask], inflated_cost)
-
-        # ログ出力
         semantic_cells = int(np.sum(cost_grid > 0))
         self.get_logger().info(
             f'Semantic global costmap: {semantic_cells} costed cells '
