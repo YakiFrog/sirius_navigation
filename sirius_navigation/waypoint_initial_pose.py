@@ -8,10 +8,11 @@ from lifecycle_msgs.srv import GetState
 from nav2_msgs.srv import SetInitialPose
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from std_msgs.msg import Header
 from std_srvs.srv import Empty
 
 
-def parse_initial_pose(value):
+def parse_initial_pose(value, *, map_change=False):
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -19,6 +20,10 @@ def parse_initial_pose(value):
     mode = value.get('yaw_mode', 'fixed')
     if mode not in ('fixed', 'current'):
         raise ValueError('initial_pose.yaw_mode must be fixed or current')
+    if map_change or 'position_mode' in value:
+        if map_change and value == {'position_mode': 'first_waypoint', 'yaw_mode': 'current'}:
+            return dict(value)
+        raise ValueError('initial_pose with change_map requires the first waypoint and current heading')
     result = {'yaw_mode': 'current'} if mode == 'current' else {}
     for key in (('x', 'y') if mode == 'current' else ('x', 'y', 'yaw')):
         raw = value.get(key)
@@ -47,11 +52,16 @@ class WaypointInitialPose:
         self.error = ''
         self.map = None
         self.map_received = 0.
+        self.ready_map_header = None
+        self.map_ready_received = 0.
         self.cancel_futures = []
         self.client = node.create_client(SetInitialPose, '/set_initial_pose')
         self.state_client = node.create_client(GetState, '/amcl/get_state')
         self.nomotion_client = node.create_client(Empty, '/request_nomotion_update')
         self.map_sub = node.create_subscription(OccupancyGrid, '/map', self._map,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                       durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.ready_map_sub = node.create_subscription(Header, '/amcl/map_ready', self._map_ready,
             QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.pose_sub = node.create_subscription(PoseWithCovarianceStamped, '/amcl_pose', self._pose,
@@ -67,11 +77,23 @@ class WaypointInitialPose:
             self.fail('map changed during InitialPose; retry on the new map')
         self.map, self.map_received = msg, time.monotonic()
 
-    def start(self, target, handle=None, required_map_after=0.):
+    def _map_ready(self, header):
+        self.ready_map_header = header
+        self.map_ready_received = time.monotonic()
+
+    def amcl_has_current_map(self, now):
+        return (self.map is not None and self.ready_map_header == self.map.header and
+                self.map_ready_received >= self.map_received and
+                now - self.map_ready_received <= 1.5)
+
+    def start(self, target, handle=None, required_map_after=0., map_yaw_offset=None,
+              *, wait_for_map_ready=False):
         self.target = parse_initial_pose(target)
+        self.map_yaw_offset = map_yaw_offset
         self.phase, self.error = 'cancel', ''
         self.started = time.monotonic()
         self.required_map_after = required_map_after
+        self.wait_for_map_ready = wait_for_map_ready
         self.cancel_futures = []
         self.state_future = self.request_future = self.nomotion_future = None
         self.last_odom = self.reference_odom = None
@@ -110,6 +132,25 @@ class WaypointInitialPose:
             raise ValueError('odometry TF is stale or future-dated')
         p, q = t.transform.translation, t.transform.rotation
         return stamp, (p.x, p.y, yaw(q))
+
+    def _current_map_transform(self):
+        transform = self.buffer.lookup_transform('map', 'sirius3/base_footprint', rclpy.time.Time())
+        stamp = transform.header.stamp.sec+transform.header.stamp.nanosec/1e9
+        if not -.1 <= self.node.get_clock().now().nanoseconds/1e9-stamp <= .5:
+            raise ValueError('map TF is stale or future-dated')
+        heading = yaw(transform.transform.rotation)
+        if not math.isfinite(heading):
+            raise ValueError('map TF has invalid heading')
+        return transform, heading
+
+    def capture_map_yaw_offset(self):
+        transform, heading = self._current_map_transform()
+        odom = self.buffer.lookup_transform('sirius3/odom', 'sirius3/base_footprint',
+                                            rclpy.time.Time.from_msg(transform.header.stamp))
+        offset = heading - yaw(odom.transform.rotation)
+        if not math.isfinite(offset):
+            raise ValueError('odometry TF has invalid heading')
+        return offset
 
     def _pose(self, msg):
         if self.phase != 'confirm' or msg.header.frame_id != 'map':
@@ -151,6 +192,9 @@ class WaypointInitialPose:
             return 'done'
         now = time.monotonic()
         if now-self.started > 30.:
+            if (self.phase == 'settle' and self.wait_for_map_ready and
+                    not self.amcl_has_current_map(now)):
+                return self.fail('timeout waiting for AMCL to process the selected map')
             return self.fail('timeout waiting for '+self.phase)
         if now-self.last_log > 2.:
             self.node.get_logger().info(f'InitialPose waiting: {self.phase} (local odometry preserved)')
@@ -186,6 +230,11 @@ class WaypointInitialPose:
                 return 'pending'
             if not self._target_on_map():
                 return 'failed' if self.phase=='failed' else 'pending'
+            if self.wait_for_map_ready and not self.amcl_has_current_map(now):
+                self.node.get_logger().info('Waiting for AMCL to process the selected map',
+                                            throttle_duration_sec=3.0)
+                self.state_future = None
+                return 'pending'
             if not self.client.service_is_ready() or not self.state_client.service_is_ready():
                 return 'pending'
             if self.state_future is None:
@@ -201,17 +250,15 @@ class WaypointInitialPose:
             if not active:
                 return 'pending'
             if self.target.get('yaw_mode') == 'current':
-                # Capture once, immediately before the request. Odom yaw is not map yaw.
-                try:
-                    t = self.buffer.lookup_transform('map', 'sirius3/base_footprint', rclpy.time.Time())
-                    stamp = t.header.stamp.sec+t.header.stamp.nanosec/1e9
-                    if not -.1 <= self.node.get_clock().now().nanoseconds/1e9-stamp <= .5:
+                if self.map_yaw_offset is None:
+                    try:
+                        _, heading = self._current_map_transform()
+                    except Exception:
                         return 'pending'
-                    heading = yaw(t.transform.rotation)
-                    if not math.isfinite(heading):
-                        return 'pending'
-                except Exception:
-                    return 'pending'
+                else:
+                    # Keep the pre-switch map alignment and include any rotation before settling.
+                    heading = self.map_yaw_offset + odom[2]
+                    heading = math.atan2(math.sin(heading), math.cos(heading))
                 self.target['yaw'] = heading
             req=SetInitialPose.Request();msg=req.pose
             msg.header.frame_id='map';msg.header.stamp=self.node.get_clock().now().to_msg()
