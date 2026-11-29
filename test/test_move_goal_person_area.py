@@ -47,8 +47,8 @@ class TestMoveGoalPersonArea(unittest.TestCase):
 
         self.assertEqual(client.get_arrival_threshold(waypoint), 0.5)
 
-    def test_person_area_stops_robot_and_dispatches_next_goal(self):
-        """Keep Nav2 active while the external stop signal holds the robot."""
+    def test_person_area_holds_navigation_and_defers_next_goal(self):
+        """Hold navigation without dispatching a goal that could move the robot."""
         client = object.__new__(Nav2GoalClient)
         client.count = 0
         client.loop_count = 25
@@ -77,7 +77,6 @@ class TestMoveGoalPersonArea(unittest.TestCase):
             [
                 ('stop', True, 0, False),
                 ('person_area', True, 0),
-                ('send_goal',),
             ],
         )
         self.assertEqual(client.count, 1)
@@ -92,6 +91,7 @@ class TestMoveGoalPersonArea(unittest.TestCase):
         client._paused_by_user = True
         client._person_area_stop_active = True
         client._person_area_hold_goal_index = 0
+        client.waypoints = [Waypoint(1, 0, 0, 0, person_area=True)]
         client.count = 1
         calls = []
         client.publish_person_area_arrived = (
@@ -122,11 +122,12 @@ class TestMoveGoalPersonArea(unittest.TestCase):
             lambda value, index: published.append((value, index))
         )
         client.get_logger = lambda: _Logger()
+        client.send_goal = lambda: published.append(('send_goal',))
         message = type('Message', (), {'data': False})()
 
         client.stop_state_callback(message)
 
-        self.assertEqual(published, [(False, 0)])
+        self.assertEqual(published, [(False, 0), ('send_goal',)])
         self.assertFalse(client._person_area_stop_active)
         self.assertIsNone(client._person_area_hold_goal_index)
 

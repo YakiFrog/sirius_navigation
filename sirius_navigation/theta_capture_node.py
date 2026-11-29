@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """THETA S (HDMI -> USBキャプチャ) -> CompressedImage 配信。
 
-`/dev/theta_capture`（udevシンボリックリンク）から MJPG で取得し、JPEGで
+`/dev/theta_capture`（udevシンボリックリンク）から映像を取得し、JPEGで
 `/theta/dual_fisheye/image_raw/compressed`（既定 frame `sirius3/theta_link`）へ配信する。
 既存のオフライン路面マッピング（theta_bev_node 以降）にそのまま載せられる。
 
@@ -77,29 +77,18 @@ class ThetaCaptureNode(Node):
             f'-> {self.out_topic} (frame={self.frame_id}) '
             f'rotate front={self.rotate_front}deg back={self.rotate_back}deg')
 
-    def _device_candidates(self):
-        candidates = [self.device]
-        # udev未設定などで既定パスが無い場合のフォールバック
-        for fallback in ('/dev/theta_capture', '/dev/video0', '/dev/video1'):
-            if fallback not in candidates:
-                candidates.append(fallback)
-        return candidates
-
     def _open(self):
-        for device in self._device_candidates():
-            if device.startswith('/dev/') and not os.path.exists(device):
-                continue
-            cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
-            if not cap.isOpened():
-                continue
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.fourcc))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            if device != self.device:
-                self.get_logger().warning(f'{self.device} が無いため {device} を使用します')
-            self.active_device = device
-            return cap
-        return None
+        if self.device.startswith('/dev/') and not os.path.exists(self.device):
+            return None
+        cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap.release()
+            return None
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.fourcc))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+        self.active_device = self.device
+        return cap
 
     def _rotate_lens(self, frame, center, angle):
         if angle % 360 == 0:
@@ -148,7 +137,7 @@ class ThetaCaptureNode(Node):
                 if self.cap is None:
                     if not warned:
                         self.get_logger().warning(
-                            f'{self.device} を開けません（信号待ち/占有中）。再接続を試みます。',
+                            f'{self.device} を開けません。キャプチャボードのUSB接続・占有状態を確認してください。再接続を試みます。',
                             throttle_duration_sec=10)
                         warned = True
                     time.sleep(1.0)

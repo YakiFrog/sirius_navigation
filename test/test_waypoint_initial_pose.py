@@ -5,8 +5,10 @@ import math
 import pytest
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
 from nav_msgs.msg import OccupancyGrid
+from nav2_msgs.srv import LoadMap
 from sirius_navigation.waypoint_initial_pose import WaypointInitialPose, parse_initial_pose
 from sirius_navigation.move_goal import Nav2GoalClient, Waypoint
+from sirius_navigation.waypoint_map import WaypointMap
 
 
 def done(value):
@@ -24,7 +26,7 @@ class Rig:
         self.mono=0.;self.ros=100.;self.odom=(50.,12.,1.);self.map_pose=(3.,4.,.2);self.messages=[]
         monkeypatch.setattr('sirius_navigation.waypoint_initial_pose.time.monotonic',lambda:self.mono)
         self.clients={'/set_initial_pose':Client(lambda:NS()),'/amcl/get_state':Client(lambda:NS(current_state=NS(id=3))),'/request_nomotion_update':Client(lambda:NS())}
-        log=NS(info=lambda x:self.messages.append(x),error=lambda x:self.messages.append(x))
+        log=NS(info=lambda x, **_: self.messages.append(x),error=self.messages.append,warning=self.messages.append)
         self.node=NS(create_client=lambda typ,name:self.clients[name],create_subscription=lambda *a:None,get_logger=lambda:log,get_clock=lambda:NS(now=lambda:NS(nanoseconds=int(self.ros*1e9),to_msg=lambda:self.stamp())))
         self.runner=WaypointInitialPose(self.node,NS(lookup_transform=self.tf))
         m=OccupancyGrid();m.info.width=m.info.height=200;m.info.resolution=1.;m.info.origin.position.x=m.info.origin.position.y=-100.;m.info.origin.orientation.w=1.;m.data=[0]*40000;self.runner._map(m)
@@ -79,6 +81,203 @@ def test_position_only_waits_for_fresh_map_transform(monkeypatch):
     assert not r.clients['/set_initial_pose'].calls
     r.runner.buffer.lookup_transform=original;r.runner.tick();r.runner.tick()
     assert len(r.clients['/set_initial_pose'].calls)==1
+
+
+def publish_grid(rig, occupied_cell):
+    msg = OccupancyGrid()
+    msg.header.stamp = rig.stamp()
+    msg.header.frame_id = 'map'
+    msg.info = rig.runner.map.info
+    msg.data = list(rig.runner.map.data)
+    msg.data[0] = occupied_cell
+    rig.runner._map(msg)
+    return msg
+
+
+def map_rig(r):
+    service = Client(lambda: None)
+    r.clients['/map_server/load_map'] = service
+    return WaypointMap(r.node, r.runner), service
+
+
+def request_pose(r, switch):
+    switch.tick()
+    r.advance(.8)
+    r.runner._map_ready(r.runner.map.header)
+    switch.tick()
+    switch.tick()
+
+
+def test_waits_for_amcl_readiness_for_the_selected_map(monkeypatch):
+    from std_msgs.msg import Header
+
+    r = Rig(monkeypatch)
+    old_map = publish_grid(r, 1)
+    r.runner._map_ready(old_map.header)
+    r.advance(.1)
+    new_map = publish_grid(r, 2)
+    r.runner.start({'x': 3., 'y': 4., 'yaw': .2},
+                   required_map_after=r.runner.map_received, wait_for_map_ready=True)
+    r.runner.tick()
+    for _ in range(14):
+        r.advance(1.)
+        r.runner._map_ready(old_map.header)
+        assert r.runner.tick() == 'pending'
+    assert not r.clients['/amcl/get_state'].calls
+    assert not r.clients['/set_initial_pose'].calls
+
+    # Matching time in a different frame still does not identify this map.
+    r.runner._map_ready(Header(stamp=new_map.header.stamp, frame_id='other_frame'))
+    r.runner.tick()
+    assert not r.clients['/set_initial_pose'].calls
+
+    r.runner._map_ready(new_map.header)
+    r.advance(1.6)
+    r.runner.tick()
+    assert not r.clients['/set_initial_pose'].calls
+
+    r.runner._map_ready(new_map.header)
+    r.runner.tick()
+    r.runner.tick()
+    assert len(r.clients['/set_initial_pose'].calls) == 1
+
+
+def test_map_readiness_timeout_holds_without_sending_initial_pose(monkeypatch):
+    r = Rig(monkeypatch)
+    publish_grid(r, 2)
+    r.runner.start({'x': 3., 'y': 4., 'yaw': .2}, wait_for_map_ready=True)
+    r.runner.tick()
+    r.advance(31.)
+    assert r.runner.tick() == 'failed' and r.runner.active
+    assert 'AMCL to process the selected map' in r.runner.error
+    assert not r.clients['/set_initial_pose'].calls
+
+
+def test_map_switch_preserves_pre_switch_alignment_and_tracks_odom_turn(monkeypatch, tmp_path):
+    r = Rig(monkeypatch)
+    switch, service = map_rig(r)
+    r.map_pose = (25., 12., .7)
+    workspace = tmp_path / 'sirius_jazzy_ws' / 'maps_waypoints'
+    (workspace / 'maps' / 'next').mkdir(parents=True)
+    map_path = workspace / 'maps' / 'next' / 'next.yaml'
+    map_path.touch()
+    (workspace / 'waypoints').mkdir()
+    route = workspace / 'waypoints' / 'next.yaml'
+    route.write_text('waypoints:\n- number: 1\n  x: 3\n  y: 4\n  angle_radians: 2.9\n')
+    monkeypatch.setattr('sirius_navigation.move_goal.Path.home', lambda: tmp_path)
+    client = object.__new__(Nav2GoalClient)
+    client.waypoints = [Waypoint(9, 0, 0, 0, change_map='next', initial_pose={
+        'position_mode': 'first_waypoint', 'yaw_mode': 'current'})]
+    client._initial_pose_reset = r.runner
+    client._waypoint_map = switch
+    client._map_goal_generation = 0
+    client.current_goal_handle = None
+    client.get_logger = r.node.get_logger
+
+    def load():
+        r.advance(.1)
+        r.map_pose = (3., 4., -2.1)
+        r.odom = (50., 12., 1.1)
+        return LoadMap.Response(map=publish_grid(r, 10), result=0)
+
+    service.response = load
+    assert client.change_map_command('next', 0)
+    assert not service.calls
+    switch.tick()
+    switch.tick()
+    assert service.calls[0].map_url == str(map_path)
+    assert client.waypoints[0].number == 9
+    request_pose(r, switch)
+    req = r.clients['/set_initial_pose'].calls[0].pose.pose.pose
+    assert (req.position.x, req.position.y) == (3., 4.)
+    assert 2 * math.atan2(req.orientation.z, req.orientation.w) == pytest.approx(.8)
+
+
+def test_map_rollback_during_amcl_confirmation_reloads_destination(monkeypatch, tmp_path):
+    r = Rig(monkeypatch)
+    switch, service = map_rig(r)
+    r.advance(.1)
+    publish_grid(r, 1)
+
+    def load():
+        r.advance(.1)
+        return LoadMap.Response(map=publish_grid(r, 2), result=0)
+
+    service.response = load
+    switch.begin(tmp_path / '02.yaml', {'x': 3., 'y': 4., 'yaw': .2}, None)
+    switch.tick()
+    switch.tick()
+    request_pose(r, switch)
+    assert r.runner.phase == 'service'
+    r.advance(8.7)
+    publish_grid(r, 1)
+    service.ready = False
+    assert switch.tick() is None and switch.busy
+    assert len(service.calls) == 1
+
+    service.ready = True
+    switch.tick()
+    switch.tick()
+    request_pose(r, switch)
+    assert [call.map_url for call in service.calls] == [str(tmp_path / '02.yaml')] * 2
+    assert len(r.clients['/set_initial_pose'].calls) == 2
+    assert switch.tick() is None
+    r.poses()
+    assert switch.tick() == 'route_ready'
+    assert not switch.busy
+    assert switch.tick() is None
+
+    # Once on the new route, another reset restores the map but requires a new
+    # pose on it. The original WP1 pose can be far from the current robot.
+    held = []
+    r.node.hold_for_map_recovery = lambda: held.append(True)
+    r.advance(1.)
+    publish_grid(r, 1)
+    switch.tick()
+    switch.tick()
+    assert held == [True] and switch.phase == 'awaiting_amcl'
+    r.runner._map_ready(r.runner.map.header)
+    switch.tick()
+    assert switch.phase == 'awaiting_pose'
+    assert len(service.calls) == 3
+    assert len(r.clients['/set_initial_pose'].calls) == 2
+    assert switch.tick() is None and switch.busy
+    r.advance(.1)
+    m = PoseWithCovarianceStamped()
+    m.header.frame_id = 'map'
+    m.header.stamp = r.stamp()
+    m.pose.pose.position.x = 12.
+    m.pose.pose.position.y = 14.
+    m.pose.pose.orientation.z = math.sin(.1)
+    m.pose.pose.orientation.w = math.cos(.1)
+    switch._operator_pose(m)
+    request_pose(r, switch)
+    switch.tick()
+    pose = r.clients['/set_initial_pose'].calls[-1].pose.pose.pose
+    assert (pose.position.x, pose.position.y) == (12., 14.)
+    r.map_pose = (12., 14., .2)
+    r.poses(r.map_pose)
+    assert switch.tick() is None and not switch.busy
+
+
+def test_map_service_success_without_current_destination_topic_holds(monkeypatch, tmp_path):
+    r = Rig(monkeypatch)
+    switch, service = map_rig(r)
+    r.advance(.1)
+    destination = publish_grid(r, 2)
+    r.advance(.1)
+    publish_grid(r, 1)
+    service.response = lambda: LoadMap.Response(map=destination, result=0)
+    switch.begin(tmp_path / '02.yaml', {'x': 3., 'y': 4., 'yaw': .2}, None)
+    switch.tick()
+    switch.tick()
+    for _ in range(3):
+        r.advance(4.)
+        switch.tick()
+        switch.tick()
+    assert switch.phase == 'failed' and switch.busy
+    assert len(service.calls) == 3
+    assert not r.clients['/set_initial_pose'].calls
 
 
 def test_recorded_six_metre_odom_reset_aborts_and_holds(monkeypatch):
