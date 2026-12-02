@@ -22,18 +22,21 @@ NAVIGATION_MODE_CONFIGS = {
             "FollowPath.vx_min": -0.60,
             "FollowPath.wz_max": 0.90,
             "FollowPath.vx_std": 0.25,
-            "FollowPath.wz_std": 0.30,
+            "FollowPath.wz_std": 0.32,
             "FollowPath.ax_max": 0.90,
             "FollowPath.ax_min": -0.90,
             "FollowPath.az_max": 1.50,
             "FollowPath.CostCritic.cost_weight": 10.0,
             "FollowPath.PathAlignCritic.cost_weight": 8.0,
             "FollowPath.PathFollowCritic.cost_weight": 8.0,
-            "FollowPath.PathAngleCritic.cost_weight": 2.0,
-            "FollowPath.TwirlingCritic.cost_weight": 3.0,
+            "FollowPath.PathAngleCritic.cost_weight": 5.0,
+            "FollowPath.PathAngleCritic.max_angle_to_furthest": 0.9,
+            "FollowPath.TwirlingCritic.cost_weight": 4.0,
             "FollowPath.PreferForwardCritic.cost_weight": 15.0,
             "FollowPath.GoalCritic.cost_weight": 3.0,
-            "FollowPath.GoalAngleCritic.cost_weight": 1.0,
+            "FollowPath.GoalAngleCritic.cost_weight": 4.0,
+            "FollowPath.GoalAngleCritic.threshold_to_consider": 0.45,
+            "general_goal_checker.yaw_goal_tolerance": 0.18,
         },
         "/velocity_smoother": {
             "max_velocity": [0.90, 0.0, 0.90],
@@ -50,18 +53,21 @@ NAVIGATION_MODE_CONFIGS = {
             "FollowPath.vx_min": -0.60,
             "FollowPath.wz_max": 1.00,
             "FollowPath.vx_std": 0.40,
-            "FollowPath.wz_std": 0.48,
+            "FollowPath.wz_std": 0.32,
             "FollowPath.ax_max": 1.50,
             "FollowPath.ax_min": -1.50,
             "FollowPath.az_max": 2.20,
             "FollowPath.CostCritic.cost_weight": 20.0,
             "FollowPath.PathAlignCritic.cost_weight": 8.0,
             "FollowPath.PathFollowCritic.cost_weight": 8.0,
-            "FollowPath.PathAngleCritic.cost_weight": 2.0,
-            "FollowPath.TwirlingCritic.cost_weight": 3.0,
+            "FollowPath.PathAngleCritic.cost_weight": 5.0,
+            "FollowPath.PathAngleCritic.max_angle_to_furthest": 0.9,
+            "FollowPath.TwirlingCritic.cost_weight": 4.0,
             "FollowPath.PreferForwardCritic.cost_weight": 15.0,
             "FollowPath.GoalCritic.cost_weight": 3.0,
-            "FollowPath.GoalAngleCritic.cost_weight": 1.0,
+            "FollowPath.GoalAngleCritic.cost_weight": 4.0,
+            "FollowPath.GoalAngleCritic.threshold_to_consider": 0.45,
+            "general_goal_checker.yaw_goal_tolerance": 0.18,
         },
         "/velocity_smoother": {
             "max_velocity": [1.00, 0.0, 1.00],
@@ -211,16 +217,23 @@ NAVIGATION_MODE_CONFIGS = {
             # 従来どおり停止・待機する。旋回時に壁が干渉すれば isCollisionImminent が
             # NoValidControl を返し、BTが待機・再試行する(安全側)。
             "WaitPath.use_rotate_to_heading": True,
-            "WaitPath.rotate_to_heading_angular_vel": 0.60,
-            "WaitPath.max_angular_accel": 1.00,
+            "WaitPath.rotate_to_heading_angular_vel": 0.70,
+            "WaitPath.max_angular_accel": 1.50,
             "WaitPath.cancel_deceleration": 0.60,
-            "WaitPath.rotate_to_heading_min_angle": 0.785,
+            "WaitPath.rotate_to_heading_min_angle": 0.35,
+            # 低速時は v*曲率 では向きを直せないため、短い経路接線で
+            # その場旋回を判断する。旋回は速いが、max_angular_accelで
+            # 目標角度の手前から減速して行き過ぎを抑える。
+            "WaitPath.sirius_low_speed_rotate_enable": True,
+            "WaitPath.sirius_low_speed_rotate_linear_threshold": 0.15,
+            "WaitPath.sirius_low_speed_rotate_heading_deadband": 0.12,
+            "WaitPath.sirius_low_speed_rotate_lookahead": 0.35,
         },
         "/velocity_smoother": {
-            "max_velocity": [0.60, 0.0, 0.60],  # 角速度上限0.60rad/sで激しい旋回を抑制
-            "min_velocity": [-0.60, 0.0, -0.60],
-            "max_accel": [0.60, 0.0, 1.00],
-            "max_decel": [-0.60, 0.0, -1.00],
+            "max_velocity": [0.60, 0.0, 0.70],  # 低速でも旋回権限を確保
+            "min_velocity": [-0.60, 0.0, -0.70],
+            "max_accel": [0.60, 0.0, 1.50],
+            "max_decel": [-0.60, 0.0, -1.50],
         },
         # The local costmap remains enabled for collision detection. Only the
         # global dynamic-obstacle layer is disabled so replanning keeps the
@@ -264,16 +277,21 @@ NAVIGATION_MODE_CONFIGS = {
             "WaitPath.max_allowed_time_to_collision_up_to_carrot": 3.0,
             # 背後パスでもその場旋回できるようwait_normalと同じく有効化する。
             "WaitPath.use_rotate_to_heading": True,
-            "WaitPath.rotate_to_heading_angular_vel": 0.60,
-            "WaitPath.max_angular_accel": 1.00,
+            "WaitPath.rotate_to_heading_angular_vel": 0.70,
+            "WaitPath.max_angular_accel": 1.50,
             "WaitPath.cancel_deceleration": 0.60,
-            "WaitPath.rotate_to_heading_min_angle": 0.785,
+            "WaitPath.rotate_to_heading_min_angle": 0.35,
+            # wait_normalと同じく、低速時も短い経路接線でその場旋回する。
+            "WaitPath.sirius_low_speed_rotate_enable": True,
+            "WaitPath.sirius_low_speed_rotate_linear_threshold": 0.15,
+            "WaitPath.sirius_low_speed_rotate_heading_deadband": 0.12,
+            "WaitPath.sirius_low_speed_rotate_lookahead": 0.35,
         },
         "/velocity_smoother": {
-            "max_velocity": [0.72, 0.0, 0.60],  # 角速度上限0.60rad/sで激しい旋回を抑制
-            "min_velocity": [-0.66, 0.0, -0.60],
-            "max_accel": [0.72, 0.0, 1.00],
-            "max_decel": [-0.72, 0.0, -1.00],
+            "max_velocity": [0.72, 0.0, 0.70],  # 低速でも旋回権限を確保
+            "min_velocity": [-0.66, 0.0, -0.70],
+            "max_accel": [0.72, 0.0, 1.50],
+            "max_decel": [-0.72, 0.0, -1.50],
         },
         # 待機モード同様、再計画では迂回せず元のパスを維持して停止待機する。
         "/global_costmap/global_costmap": {"obstacle_layer.enabled": False},

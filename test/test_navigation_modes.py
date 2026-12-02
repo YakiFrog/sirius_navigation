@@ -54,13 +54,16 @@ def test_wait_normal_uses_normal_speed_and_wait_controller():
     config = NAVIGATION_MODE_CONFIGS["wait_normal"]
     assert config["/controller_server"]["WaitPath.desired_linear_vel"] == 0.60
     assert config["/velocity_smoother"]["max_velocity"][0] == 0.60
-    assert config["/velocity_smoother"]["max_velocity"][2] == 0.60
+    assert config["/velocity_smoother"]["max_velocity"][2] == 0.70
     assert config["/controller_server"]["WaitPath.min_lookahead_dist"] == 1.00
     assert config["/controller_server"]["WaitPath.regulated_linear_scaling_min_radius"] == 1.50
     assert config["/controller_server"]["WaitPath.cost_scaling_dist"] == 1.00
     assert config["/controller_server"]["WaitPath.max_allowed_time_to_collision_up_to_carrot"] == 3.0
     assert config["/controller_server"]["WaitPath.use_rotate_to_heading"] is True
-    assert config["/controller_server"]["WaitPath.rotate_to_heading_angular_vel"] == 0.60
+    assert config["/controller_server"]["WaitPath.rotate_to_heading_angular_vel"] == 0.70
+    assert config["/controller_server"]["WaitPath.rotate_to_heading_min_angle"] == 0.35
+    assert config["/controller_server"]["WaitPath.max_angular_accel"] == 1.50
+    assert config["/controller_server"]["WaitPath.sirius_low_speed_rotate_enable"] is True
     assert config["/global_costmap/global_costmap"]["obstacle_layer.enabled"] is False
 
 
@@ -70,15 +73,31 @@ def test_wait_active_uses_wait_controller_at_higher_speed():
     config = NAVIGATION_MODE_CONFIGS["wait_active"]
     assert config["/controller_server"]["WaitPath.desired_linear_vel"] == 0.72
     assert config["/velocity_smoother"]["max_velocity"][0] == 0.72
-    assert config["/velocity_smoother"]["max_velocity"][2] == 0.60
+    assert config["/velocity_smoother"]["max_velocity"][2] == 0.70
     assert config["/controller_server"]["WaitPath.min_lookahead_dist"] == 1.00
     assert config["/controller_server"]["WaitPath.regulated_linear_scaling_min_radius"] == 1.50
     assert config["/controller_server"]["WaitPath.cost_scaling_dist"] == 1.00
     assert config["/controller_server"]["WaitPath.max_allowed_time_to_collision_up_to_carrot"] == 3.0
     assert config["/controller_server"]["WaitPath.use_rotate_to_heading"] is True
-    assert config["/controller_server"]["WaitPath.rotate_to_heading_angular_vel"] == 0.60
+    assert config["/controller_server"]["WaitPath.rotate_to_heading_angular_vel"] == 0.70
+    assert config["/controller_server"]["WaitPath.rotate_to_heading_min_angle"] == 0.35
+    assert config["/controller_server"]["WaitPath.max_angular_accel"] == 1.50
+    assert config["/controller_server"]["WaitPath.sirius_low_speed_rotate_enable"] is True
     assert config["/global_costmap/global_costmap"]["obstacle_layer.enabled"] is False
     assert "0.7" in navigation_mode_confirmation("wait_active")
+
+
+def test_normal_modes_limit_overshoot_without_lowering_turn_limits():
+    for mode, wz_max in (("normal", 0.90), ("normal_active", 1.00)):
+        config = NAVIGATION_MODE_CONFIGS[mode]["/controller_server"]
+        assert config["FollowPath.wz_max"] == wz_max
+        assert config["FollowPath.wz_std"] == 0.32
+        assert config["FollowPath.PathAngleCritic.cost_weight"] == 5.0
+        assert config["FollowPath.PathAngleCritic.max_angle_to_furthest"] == 0.9
+        assert config["FollowPath.TwirlingCritic.cost_weight"] == 4.0
+        assert config["FollowPath.GoalAngleCritic.cost_weight"] == 4.0
+        assert config["FollowPath.GoalAngleCritic.threshold_to_consider"] == 0.45
+        assert config["general_goal_checker.yaw_goal_tolerance"] == 0.18
 
 
 def test_complete_mode_application_updates_state_only_after_all_services_succeed():
@@ -143,6 +162,10 @@ def test_all_modes_keep_prediction_distance_near_normal():
     for mode, config in NAVIGATION_MODE_CONFIGS.items():
         controller = config["/controller_server"]
         lookahead = controller["FollowPath.vx_max"] * controller["FollowPath.time_steps"] * 0.10
+        if mode == "fast":
+            # fast is intentionally 1.2 m/s; 7.2 m preview is the documented exception.
+            assert 7.0 <= lookahead <= 7.5, f"{mode} lookahead={lookahead:.2f}m"
+            continue
         assert 3.9 <= lookahead <= 5.5, f"{mode} lookahead={lookahead:.2f}m"
 
 
