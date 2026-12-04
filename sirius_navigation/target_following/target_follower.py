@@ -96,10 +96,11 @@ class TargetFollower(Node):
         """
         for param in params:
             if param.name == 'enable_following':
+                was_following = self.enable_following
                 self.enable_following = param.value
                 self.get_logger().info(f"パラメータ 'enable_following' が更新されました: {self.enable_following}")
-                if self.enable_following:
-                    self.has_seen_target_while_following = self.target_pose is not None
+                if self.enable_following and not was_following:
+                    self.has_seen_target_while_following = False
                     self.tracking_lost_reported = False
                     self.tracking_soft_far_reported = False
                     self.tracking_far_reported = False
@@ -149,6 +150,8 @@ class TargetFollower(Node):
                 self.publish_status("tracking_recovered")
                 self.tracking_soft_far_reported = False
                 self.tracking_far_reported = False
+            elif not self.has_seen_target_while_following:
+                self.publish_status("tracking_locked")
             self.has_seen_target_while_following = True
             self.tracking_lost_reported = False
             self.tracking_waiting_reported = False
@@ -197,7 +200,7 @@ class TargetFollower(Node):
         # ターゲットの位置情報がまだ届いていない場合は待機
         now = self.get_clock().now()
         if self.target_pose is None:
-            if not self.tracking_waiting_reported:
+            if not self.tracking_waiting_reported and not self.tracking_lost_reported:
                 self.publish_status("tracking_waiting")
                 self.tracking_waiting_reported = True
             self.get_logger().info("トピック /npc/odom からターゲット位置が届くのを待っています...", throttle_duration_sec=5.0)

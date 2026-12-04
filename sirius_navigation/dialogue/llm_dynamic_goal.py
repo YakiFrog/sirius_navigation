@@ -582,21 +582,26 @@ class LlmDynamicGoal(Node):
 
     def target_follow_status_callback(self, msg):
         """追従ノードからの状態通知を受けて、人に分かる形で報告する。"""
-        if msg.data == "tracking_lost":
+        if msg.data == "tracking_locked":
+            self.get_logger().info("[TargetFollow] tracking target locked")
+            if not self.should_speak_target_follow_status("tracking_locked", 3.0):
+                return
+            self.send_sirius_speak("[happy]追従する人をロックオンしたのだ。ついていくのだ。")
+        elif msg.data == "tracking_lost":
             self.get_logger().warning("[TargetFollow] tracking target lost")
             if not self.should_speak_target_follow_status("tracking_lost", 5.0):
                 return
-            self.send_sirius_speak("[sad]追従対象を見失ったのだ。いったん停止するのだ。")
+            self.send_sirius_speak("[sad]追従する人を見失ったのだ。いったん止まるのだ。")
         elif msg.data == "tracking_recovered":
             self.get_logger().info("[TargetFollow] tracking target recovered")
             if not self.should_speak_target_follow_status("tracking_recovered", 5.0):
                 return
-            self.send_sirius_speak("[happy]追従対象を見つけたのだ。追従を再開するのだ。")
+            self.send_sirius_speak("[happy]追従する人を見つけ直したのだ。またついていくのだ。")
         elif msg.data == "tracking_waiting":
             self.get_logger().warning("[TargetFollow] no tracking target available yet")
             if not self.should_speak_target_follow_status("tracking_waiting", 10.0):
                 return
-            self.send_sirius_speak("[sad]今は追従できる人を見つけられていないのだ。僕の前に来てから、もう一度言ってほしいのだ。")
+            self.send_sirius_speak("追従する人を探しているのだ。僕の正面に立ってほしいのだ。")
         elif msg.data.startswith("tracking_soft_far"):
             self.get_logger().warning(f"[TargetFollow] tracking target is getting far: {msg.data}")
             if not self.should_speak_target_follow_status("tracking_soft_far", 20.0):

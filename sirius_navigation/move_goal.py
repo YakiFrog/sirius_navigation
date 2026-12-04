@@ -82,10 +82,17 @@ class Nav2GoalClient(Node):
         # default_nav_to_pose_bt_xmlはゴール毎には再読込されないため、ゴールの
         # behavior_treeフィールドで明示指定する。
         self._behavior_tree = self.fetch_default_bt()
+        self._last_navigation_mode = None
         if self._behavior_tree:
             self.get_logger().info(
                 f"Navigation BT: {os.path.basename(self._behavior_tree)}"
             )
+        mode_qos = QoSProfile(depth=1)
+        mode_qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
+        mode_qos.reliability = ReliabilityPolicy.RELIABLE
+        self.navigation_mode_sub = self.create_subscription(
+            String, '/sirius/navigation_mode', self.on_navigation_mode, mode_qos
+        )
         
         while not self._action_client.wait_for_server(timeout_sec = 1.0):
             self.get_logger().info("Waiting for action server...")
@@ -190,6 +197,20 @@ class Nav2GoalClient(Node):
     def current_behavior_tree(self) -> str:
         """Return the BT path for the current navigation mode (empty = nav2 default)."""
         return self._behavior_tree
+
+    def on_navigation_mode(self, message: String):
+        """Refresh the BT before the next goal after a driving-mode change."""
+        mode = str(message.data or '').strip()
+        if not mode or mode == self._last_navigation_mode:
+            return
+        self._last_navigation_mode = mode
+        behavior_tree = self.fetch_default_bt()
+        if behavior_tree:
+            self._behavior_tree = behavior_tree
+            self.get_logger().info(
+                f"Navigation mode {mode}: BT="
+                f"{os.path.basename(behavior_tree)}"
+            )
 
     def send_goal(self):
         waypoint_map = getattr(self, '_waypoint_map', None)
@@ -443,6 +464,37 @@ class Nav2GoalClient(Node):
         elif cmd in ["pause_silent", "hold_silent", "stop_silent"]:
             self.get_logger().info(f"nav_control received: {cmd}")
             self.pause_current_goal(emit_stop=False)
+        elif cmd in ["resend", "reload"]:
+            self.get_logger().info(f"nav_control received: {cmd}")
+            self.resend_current_goal()
+
+    def resend_current_goal(self):
+        """Cancel and resend the current waypoint after a navigation-mode change.
+
+        bt_navigator rejects a preemption that changes the BT XML, so a mode
+        switch while a goal is active must start a fresh goal. This preserves
+        the current waypoint and lets the new controller/BT take effect.
+        """
+        if self.current_goal_handle is None:
+            self.get_logger().info("Mode resend skipped: no active Nav2 goal.")
+            return
+        if (self._paused_by_user or self._cancelled_by_user or
+                self._person_area_stop_active or self._waiting_until is not None):
+            self.get_logger().info("Mode resend skipped: navigation is paused/held.")
+            return
+
+        try:
+            self.current_goal_handle.cancel_goal_async()
+        except Exception as e:
+            self.get_logger().warning(f"Failed to cancel goal for mode resend: {e}")
+        self.current_goal_handle = None
+        # Refresh the BT from bt_navigator after the mode parameter update.
+        self._behavior_tree = self.fetch_default_bt()
+        self.get_logger().info(
+            "Resending current waypoint for new navigation mode: "
+            f"{os.path.basename(self._behavior_tree) if self._behavior_tree else 'default BT'}"
+        )
+        self.send_goal()
 
     def cancel_current_goal(self, emit_stop: bool = True):
         """現在の経路を完全に取り消し、再送も止める"""

@@ -228,6 +228,7 @@ NAVIGATION_MODE_CONFIGS = {
             "WaitPath.sirius_low_speed_rotate_linear_threshold": 0.15,
             "WaitPath.sirius_low_speed_rotate_heading_deadband": 0.12,
             "WaitPath.sirius_low_speed_rotate_lookahead": 0.35,
+            "WaitPath.sirius_min_rotate_angular_vel": 0.35,
         },
         "/velocity_smoother": {
             "max_velocity": [0.60, 0.0, 0.70],  # 低速でも旋回権限を確保
@@ -286,6 +287,7 @@ NAVIGATION_MODE_CONFIGS = {
             "WaitPath.sirius_low_speed_rotate_linear_threshold": 0.15,
             "WaitPath.sirius_low_speed_rotate_heading_deadband": 0.12,
             "WaitPath.sirius_low_speed_rotate_lookahead": 0.35,
+            "WaitPath.sirius_min_rotate_angular_vel": 0.35,
         },
         "/velocity_smoother": {
             "max_velocity": [0.72, 0.0, 0.70],  # 低速でも旋回権限を確保
@@ -498,8 +500,11 @@ def resolve_navigation_mode_config(mode):
         raise ValueError(f"unknown navigation mode: {mode!r}")
 
     default_bt = _WAIT_BT if canonical in _WAIT_MODES else _DEFAULT_BT
-    config = {"/bt_navigator": {"default_nav_to_pose_bt_xml": default_bt}}
-    config.update(NAVIGATION_MODE_CONFIGS[canonical])
+    # Apply controller/costmap parameters first and switch the BT last. If a
+    # WaitPath parameter is unavailable, the mode switch must fail before the
+    # BT or controller selection changes.
+    config = dict(NAVIGATION_MODE_CONFIGS[canonical])
+    config["/bt_navigator"] = {"default_nav_to_pose_bt_xml": default_bt}
 
     resolved = {}
     for node_name, params in config.items():
