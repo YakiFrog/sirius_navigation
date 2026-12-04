@@ -19,7 +19,7 @@ NAVIGATION_MODE_CONFIGS = {
         "/controller_server": {
             "FollowPath.vx_max": 0.90,
             "FollowPath.time_steps": 60,
-            "FollowPath.vx_min": -0.60,
+            "FollowPath.vx_min": -0.75,
             "FollowPath.wz_max": 0.90,
             "FollowPath.vx_std": 0.25,
             "FollowPath.wz_std": 0.32,
