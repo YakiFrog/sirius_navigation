@@ -189,7 +189,7 @@ NAVIGATION_MODE_CONFIGS = {
             "FollowPath.wz_std": 0.27,
             "FollowPath.ax_max": 0.60,
             "FollowPath.ax_min": -0.60,
-            "FollowPath.az_max": 1.00,
+            "FollowPath.az_max": 2.20,
             "FollowPath.CostCritic.cost_weight": 10.0,
             "FollowPath.PathAlignCritic.cost_weight": 8.0,
             "FollowPath.PathFollowCritic.cost_weight": 8.0,
@@ -232,8 +232,8 @@ NAVIGATION_MODE_CONFIGS = {
         "/velocity_smoother": {
             "max_velocity": [0.60, 0.0, 0.70],  # 低速でも旋回権限を確保
             "min_velocity": [-0.60, 0.0, -0.70],
-            "max_accel": [0.60, 0.0, 1.50],
-            "max_decel": [-0.60, 0.0, -1.50],
+            "max_accel": [0.60, 0.0, 2.20],
+            "max_decel": [-0.60, 0.0, -2.20],
         },
         # The local costmap remains enabled for collision detection. Only the
         # global dynamic-obstacle layer is disabled so replanning keeps the
@@ -254,7 +254,7 @@ NAVIGATION_MODE_CONFIGS = {
             "FollowPath.wz_std": 0.30,
             "FollowPath.ax_max": 0.72,
             "FollowPath.ax_min": -0.72,
-            "FollowPath.az_max": 1.20,
+            "FollowPath.az_max": 2.20,
             "FollowPath.CostCritic.cost_weight": 10.0,
             "FollowPath.PathAlignCritic.cost_weight": 8.0,
             "FollowPath.PathFollowCritic.cost_weight": 8.0,
@@ -290,8 +290,8 @@ NAVIGATION_MODE_CONFIGS = {
         "/velocity_smoother": {
             "max_velocity": [0.72, 0.0, 0.70],  # 低速でも旋回権限を確保
             "min_velocity": [-0.66, 0.0, -0.70],
-            "max_accel": [0.72, 0.0, 1.50],
-            "max_decel": [-0.72, 0.0, -1.50],
+            "max_accel": [0.72, 0.0, 2.20],
+            "max_decel": [-0.72, 0.0, -2.20],
         },
         # 待機モード同様、再計画では迂回せず元のパスを維持して停止待機する。
         "/global_costmap/global_costmap": {"obstacle_layer.enabled": False},
