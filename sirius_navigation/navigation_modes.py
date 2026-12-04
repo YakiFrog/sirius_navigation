@@ -229,6 +229,10 @@ NAVIGATION_MODE_CONFIGS = {
             "WaitPath.sirius_low_speed_rotate_heading_deadband": 0.12,
             "WaitPath.sirius_low_speed_rotate_lookahead": 0.35,
             "WaitPath.sirius_min_rotate_angular_vel": 0.35,
+            "WaitPath.sirius_escape_enable": True,
+            "WaitPath.sirius_escape_max_angle": 0.5236,
+            "WaitPath.sirius_escape_step_angle": 0.0873,
+            "WaitPath.sirius_escape_angular_vel": 0.35,
         },
         "/velocity_smoother": {
             "max_velocity": [0.60, 0.0, 0.70],  # 低速でも旋回権限を確保
@@ -288,6 +292,10 @@ NAVIGATION_MODE_CONFIGS = {
             "WaitPath.sirius_low_speed_rotate_heading_deadband": 0.12,
             "WaitPath.sirius_low_speed_rotate_lookahead": 0.35,
             "WaitPath.sirius_min_rotate_angular_vel": 0.35,
+            "WaitPath.sirius_escape_enable": True,
+            "WaitPath.sirius_escape_max_angle": 0.5236,
+            "WaitPath.sirius_escape_step_angle": 0.0873,
+            "WaitPath.sirius_escape_angular_vel": 0.35,
         },
         "/velocity_smoother": {
             "max_velocity": [0.72, 0.0, 0.70],  # 低速でも旋回権限を確保

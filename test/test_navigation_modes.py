@@ -66,6 +66,8 @@ def test_wait_normal_uses_normal_speed_and_wait_controller():
     assert config["/controller_server"]["WaitPath.max_angular_accel"] == 1.50
     assert config["/controller_server"]["WaitPath.sirius_low_speed_rotate_enable"] is True
     assert config["/controller_server"]["WaitPath.sirius_min_rotate_angular_vel"] == 0.35
+    assert config["/controller_server"]["WaitPath.sirius_escape_enable"] is True
+    assert config["/controller_server"]["WaitPath.sirius_escape_max_angle"] == 0.5236
     assert config["/global_costmap/global_costmap"]["obstacle_layer.enabled"] is False
 
 
@@ -86,6 +88,8 @@ def test_wait_active_uses_wait_controller_at_higher_speed():
     assert config["/controller_server"]["WaitPath.max_angular_accel"] == 1.50
     assert config["/controller_server"]["WaitPath.sirius_low_speed_rotate_enable"] is True
     assert config["/controller_server"]["WaitPath.sirius_min_rotate_angular_vel"] == 0.35
+    assert config["/controller_server"]["WaitPath.sirius_escape_enable"] is True
+    assert config["/controller_server"]["WaitPath.sirius_escape_max_angle"] == 0.5236
     assert config["/global_costmap/global_costmap"]["obstacle_layer.enabled"] is False
     assert "0.7" in navigation_mode_confirmation("wait_active")
 
