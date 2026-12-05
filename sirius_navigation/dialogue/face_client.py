@@ -4,6 +4,22 @@ import sys
 import time
 import logging
 import re
+from pathlib import Path
+
+
+def automatic_speech_override(key, **variables):
+    workspace = Path(os.getenv('SIRIUS_WORKSPACE') or Path.home() / 'sirius_jazzy_ws')
+    launcher = str(workspace / 'other_programs/sirius_launcher')
+    if launcher not in sys.path:
+        sys.path.append(launcher)
+    try:
+        from automatic_speech import read_settings, render_line
+    except ImportError:
+        return None
+    saved = read_settings().get(key)
+    if saved is not None:
+        return render_line(key, **variables)
+    return None
 
 _COLOR_ENABLED = os.environ.get("NO_COLOR", "").lower() not in ["1", "true", "yes"]
 _RESET = "\033[0m" if _COLOR_ENABLED else ""

@@ -7,6 +7,7 @@ from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from tf2_ros import Buffer, TransformListener, LookupException
 from nav2_msgs.action import NavigateToPose
+from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, Quaternion, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, String
@@ -108,6 +109,7 @@ class Nav2GoalClient(Node):
         self.positions_list = []
         self.current_goal_index = None
         self.current_goal_handle = None
+        self._goal_serial = 0
         self._waiting_until = None  # 待機終了時刻
         self._paused_by_user = False
         self._cancelled_by_user = False
@@ -231,6 +233,15 @@ class Nav2GoalClient(Node):
                 rclpy.shutdown()
                 return
         
+        previous_handle = self.current_goal_handle
+        previous_index = self.current_goal_index
+        if previous_handle is not None and previous_index != self.count:
+            try:
+                previous_handle.cancel_goal_async()
+            except Exception as e:
+                self.get_logger().warning(f"Failed to cancel previous goal: {e}")
+            self.current_goal_handle = None
+
         wp = self.waypoints[self.count]
         goal_msg = NavigateToPose.Goal()
         goal_msg.pose = PoseStamped()
@@ -259,8 +270,11 @@ class Nav2GoalClient(Node):
         )
         # Pass the goal index through a lambda so the callback can log the specific waypoint
         generation = getattr(self, '_map_goal_generation', 0)
+        self._goal_serial += 1
+        serial = self._goal_serial
         self._action_client.send_goal_async(goal_msg).add_done_callback(
-            lambda fut, idx=self.current_goal_index: self.goal_response_callback(fut, idx, generation)
+            lambda fut, idx=self.current_goal_index, serial=serial:
+                self.goal_response_callback(fut, idx, generation, serial)
         )
         # Also publish odometry for the target when sending a goal so the first waypoint odom is not missed
         try:
@@ -297,7 +311,7 @@ class Nav2GoalClient(Node):
             f"[WP:{wp.number}] odom pos=({odom_msg.pose.pose.position.x:.2f},{odom_msg.pose.pose.position.y:.2f})"
         )
         
-    def goal_response_callback(self, future, goal_index=None, map_generation=None):
+    def goal_response_callback(self, future, goal_index=None, map_generation=None, goal_serial=None):
         """Handle the action server's goal response. Uses a captured goal_index for accurate logging."""
         try:
             goal_handle = future.result()
@@ -329,9 +343,34 @@ class Nav2GoalClient(Node):
             self.get_logger().info(name + "Goal accepted by action server.")
             self.current_goal_handle = goal_handle
             self.distance = float('inf')  # reset distance for new goal
+            try:
+                goal_handle.get_result_async().add_done_callback(
+                    lambda fut, idx=goal_index, serial=goal_serial:
+                        self.goal_result_callback(fut, idx, serial)
+                )
+            except Exception as e:
+                self.get_logger().warning(f"Failed to monitor goal result: {e}")
         else:
             self.get_logger().warning(name + "Goal REJECTED by action server.")
-        
+
+    def goal_result_callback(self, future, goal_index=None, goal_serial=None):
+        """Clear the active handle only for the current goal generation."""
+        if goal_serial is not None and goal_serial != self._goal_serial:
+            return
+        if goal_index is not None and goal_index != self.current_goal_index:
+            return
+        try:
+            result = future.result()
+            status = int(result.status)
+        except Exception as e:
+            self.get_logger().warning(f"Goal result unavailable: {e}")
+            return
+        self.current_goal_handle = None
+        if status != int(GoalStatus.STATUS_SUCCEEDED):
+            self.get_logger().info(
+                f"[WP:{self.waypoints[goal_index].number}] goal ended with status {status}; retry enabled."
+            )
+
     def publish_stop_command(
         self,
         should_stop: bool,
@@ -777,8 +816,9 @@ class Nav2GoalClient(Node):
                         return
                     self._finish_waypoint_arrival(current_wp)
 
-                # 定期的にゴールを再送信 (10Hzのため100ループ=10秒毎)
-                elif self.loop_count % 100 == 0:
+                # ゴールが無いときは1秒、走行中でも10秒で復旧用に再送する。
+                elif ((self.current_goal_handle is None and self.loop_count % 10 == 0)
+                      or self.loop_count % 100 == 0):
                     if self._paused_by_user or self._cancelled_by_user:
                         self.get_logger().info(f"{current_wp_info} resend skipped because navigation is paused/cancelled.", throttle_duration_sec=5.0)
                     else:

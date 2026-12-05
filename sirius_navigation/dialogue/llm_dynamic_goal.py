@@ -50,19 +50,21 @@ def print_command_prompt():
 
 
 try:
-    from .face_client import FaceClient
+    from .face_client import FaceClient, automatic_speech_override
     from .local_parser import parse_local_rules, DIALOGUE_TEMPLATES, normalize_instruction_text, style_sirius_speak, DEFAULT_HUMOR_LEVEL, clamp_humor_level
     from ..navigation_modes import (
         NAVIGATION_MODE_INFO,
+        NAVIGATION_MODE_PRESENTATION,
         navigation_mode_controller,
         navigation_mode_confirmation,
         parse_navigation_mode_command,
     )
 except ImportError:
-    from face_client import FaceClient
+    from face_client import FaceClient, automatic_speech_override
     from local_parser import parse_local_rules, DIALOGUE_TEMPLATES, normalize_instruction_text, style_sirius_speak, DEFAULT_HUMOR_LEVEL, clamp_humor_level
     from navigation_modes import (
         NAVIGATION_MODE_INFO,
+        NAVIGATION_MODE_PRESENTATION,
         navigation_mode_controller,
         navigation_mode_confirmation,
         parse_navigation_mode_command,
@@ -586,27 +588,27 @@ class LlmDynamicGoal(Node):
             self.get_logger().info("[TargetFollow] tracking target locked")
             if not self.should_speak_target_follow_status("tracking_locked", 3.0):
                 return
-            self.send_sirius_speak("[happy]追従する人をロックオンしたのだ。ついていくのだ。")
+            self.speak_automatic_event("tracking_locked", "[happy]追従する人をロックオンしたのだ。ついていくのだ。")
         elif msg.data == "tracking_lost":
             self.get_logger().warning("[TargetFollow] tracking target lost")
             if not self.should_speak_target_follow_status("tracking_lost", 5.0):
                 return
-            self.send_sirius_speak("[sad]追従する人を見失ったのだ。いったん止まるのだ。")
+            self.speak_automatic_event("tracking_lost", "[sad]追従する人を見失ったのだ。いったん止まるのだ。")
         elif msg.data == "tracking_recovered":
             self.get_logger().info("[TargetFollow] tracking target recovered")
             if not self.should_speak_target_follow_status("tracking_recovered", 5.0):
                 return
-            self.send_sirius_speak("[happy]追従する人を見つけ直したのだ。またついていくのだ。")
+            self.speak_automatic_event("tracking_recovered", "[happy]追従する人を見つけ直したのだ。またついていくのだ。")
         elif msg.data == "tracking_waiting":
             self.get_logger().warning("[TargetFollow] no tracking target available yet")
             if not self.should_speak_target_follow_status("tracking_waiting", 10.0):
                 return
-            self.send_sirius_speak("追従する人を探しているのだ。僕の正面に立ってほしいのだ。")
+            self.speak_automatic_event("tracking_waiting", "追従する人を探しているのだ。僕の正面に立ってほしいのだ。")
         elif msg.data.startswith("tracking_soft_far"):
             self.get_logger().warning(f"[TargetFollow] tracking target is getting far: {msg.data}")
             if not self.should_speak_target_follow_status("tracking_soft_far", 20.0):
                 return
-            self.send_sirius_speak("[cry]あんまり僕から離れないでね、追いかけるのちょっと大変なのだ。")
+            self.speak_automatic_event("tracking_soft_far", "[cry]あんまり僕から離れないでね、追いかけるのちょっと大変なのだ。")
         elif msg.data.startswith("tracking_far"):
             distance_text = ""
             try:
@@ -617,7 +619,10 @@ class LlmDynamicGoal(Node):
             self.get_logger().warning(f"[TargetFollow] tracking target is far: {msg.data}")
             if not self.should_speak_target_follow_status("tracking_far", 15.0):
                 return
-            self.send_sirius_speak(f"[surprised]{distance_text}それ以上離れたら見失うかもしれないのだ。")
+            self.speak_automatic_event(
+                "tracking_far", f"[surprised]{distance_text}それ以上離れたら見失うかもしれないのだ。",
+                distance=distance_text,
+            )
 
     def battery_status_callback(self, msg):
         """BLE Gateway が配信する最新バッテリー情報を、顔gRPC失敗時の予備として保持する"""
@@ -670,7 +675,11 @@ class LlmDynamicGoal(Node):
         status = String()
         status.data = mode
         self.navigation_mode_pub.publish(status)
-        self.send_sirius_speak(navigation_mode_confirmation(mode))
+        self.speak_automatic_event(
+            "mode_changed", navigation_mode_confirmation(mode),
+            mode=NAVIGATION_MODE_PRESENTATION[mode]["label"],
+            speed=f"{NAVIGATION_MODE_INFO[mode]['speed']:.1f}",
+        )
         return True
 
     def interactive_input_loop(self):
@@ -1200,12 +1209,19 @@ class LlmDynamicGoal(Node):
     def print_prompt(self):
         print_command_prompt()
 
-    def send_sirius_speak(self, text):
+    def speak_automatic_event(self, key, default, **variables):
+        override = automatic_speech_override(key, **variables)
+        if override is None:
+            self.send_sirius_speak(default)
+        else:
+            self.send_sirius_speak(override, style=False)
+
+    def send_sirius_speak(self, text, *, style=True):
         """face_client 経由で音声送信する薄いラッパー"""
         with self.lock:
             humor_level = self.current_humor_level
             self.last_spoken_text = text
-        styled_text = style_sirius_speak(text, humor_level)
+        styled_text = style_sirius_speak(text, humor_level) if style else text
         tag_match = re.match(r"^\[([a-zA-Z_]+)(?::[^\]]+)?\]", styled_text)
         if tag_match:
             expression = tag_match.group(1)
